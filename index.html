@@ -1671,7 +1671,7 @@ input.invalid { border-color: var(--color-danger); background: var(--color-dange
     </div>
   </div>
   <div class="page-footer">
-    配刀参数 · 插齿刀选刀与成品刀参数 v1.2.1<span style="font-weight:700;color:#b45309;">T</span> · 本工具全部计算在本地浏览器完成，不上传任何数据；结果仅供工程师选型参考，正式刀坯参数请与刀具厂汇签确认。<br>
+    配刀参数 · 插齿刀选刀与成品刀参数 v1.2.3 · 本工具全部计算在本地浏览器完成，不上传任何数据；结果仅供工程师选型参考，正式刀坯参数请与刀具厂汇签确认。<br>
     <span style="color:#b45309;">农历九月十九，以此为始，愿本工具为齿轮刀具从业者省去几分计算的繁琐。</span>
   </div>
 </div>
@@ -2572,8 +2572,12 @@ function buildCustomShaper(m, z1, isInternal, alphaDeg, isNonStandard, stdM, mar
   wpX = (wpX === undefined || wpX === null || isNaN(wpX)) ? 0 : Number(wpX);
   // 工件实际啮合变位（成品齿厚反推，决定实际工作中心距 aPrime）；未单独提供时默认等于名义 wpX。
   xEff = (xEff === undefined || xEff === null || isNaN(xEff)) ? wpX : Number(xEff);
-  // z0 物理上限：碗形公称 φ125（d0≤约125），且内齿刀齿数必须小于工件齿数
-  const z0Max = Math.min(Math.floor(125 / m), z1 - 1);
+  // z0 物理上限：φ125 碗形实际分圆可略超名义 125（d0=126/128/133，标准档已验证），
+  // 故上限取标准 φ125 碗形档实际 z0（而非 floor(125/m) 的 d0≤125 名义约束），且内齿刀齿数须小于工件齿数
+  const _cup125Z0 = (SHAPER_TABLE[125] && SHAPER_TABLE[125][m] && SHAPER_TABLE[125][m].type === 'cup')
+    ? SHAPER_TABLE[125][m].z0 : Math.floor(125 / m);
+  const z0Cap = Math.max(Math.floor(125 / m), _cup125Z0);
+  const z0Max = Math.min(z0Cap, z1 - 1);
   // 从大到小找满足 z1 >= 原始临界+可配置裕量（不 round+1）的最大 z0；x0 基准取 0，render 时再包络定 x0
   for (let z0 = z0Max; z0 >= 10; z0--) {
     // 候选判据双保险：KHK x0=0 表 + Polder 1969 overcut 判据（x0=0、ha0*=1.25 新刀）取 max，
@@ -3928,9 +3932,10 @@ function estimateDiameters(){
       df=d-2*m*(hf-x);
       dfSrc='DIN5480 小径 df2=d+2m(x−hfP)=d−2m(hf−x)（做刀取公差最小值）';
     }else{
-      // GB/T1356 齿轮 / GB/T3478 花键：齿坯车削外形，齿顶/齿根圆按标准齿廓切制、不含工件变位（齿坯口径）
-      df=d-2*m*ha;
-      dfSrc='齿顶高系数 ha* 推算（齿坯去变位）';
+      // GB/T1356 齿轮 / GB/T3478 花键：与主计算 dfCalc 同口径，小径（齿顶）=d−2m(ha+x)，含变位；
+      // x=0 时与旧齿坯口径等价，大负变位内齿不再让齿顶虚长
+      df=d-2*m*(ha+x);
+      dfSrc='齿顶高系数 ha* 与变位 x 推算（d−2m(ha+x)，与主计算一致）';
     }
     if(h!==null){
       da=df+2*h;                        // 与图纸同口径：小径+2h（自动跟随 DIN 含变位）
@@ -3939,8 +3944,9 @@ function estimateDiameters(){
       da=d+2*m*(ha+x);
       daSrc='DIN5480 大径 da2=d+2m(x+hAP)=d+2m(x+ha)（做刀取公差中值）';
     }else{
-      da=d+2*m*hf;
-      daSrc='标准齿廓理论值（齿坯 d+2m·hf，未填全齿高请核对图纸）';
+      // 与主计算 daCalc 同口径，大径（齿根）=d+2m(hf−x)，含变位
+      da=d+2*m*(hf-x);
+      daSrc='齿根高系数 hf 与变位 x 推算（d+2m(hf−x)，与主计算一致；未填全齿高请核对图纸）';
     }
   }
   return {da:da, df:df, daSrc:daSrc, dfSrc:dfSrc};
@@ -5223,7 +5229,7 @@ function _doCalculate() {
     : '';
   document.getElementById('daCalc').textContent = fmtLen(daCalcShown, 2) + daCalcSuffix;
   document.getElementById('dfCalc').textContent = fmtLen(dfCalc, 2)
-    + (isInternal ? '（齿坯标准齿顶高）' : '');
+    + (isInternal ? (x !== 0 ? '（齿顶圆·含变位）' : '（齿顶圆·标准齿顶高）') : '');
   document.getElementById('daMeasuredDisplay').textContent = daMeasured !== null ? fmtLen(daMeasured, 2) : '—';
   document.getElementById('dfMeasuredDisplay').textContent = dfMeasured !== null ? fmtLen(dfMeasured, 2) : '—';
   if (toleranceNote) {
@@ -5305,9 +5311,9 @@ function _doCalculate() {
     daLabel = '齿顶圆 da';
     dfLabel = '齿根圆 df';
   } else {
-    // 内齿：小径（齿顶圆）：DIN5480 含变位 d−2m(ha−x)；GB/T1356/GB3478 齿坯去变位 d−2m·ha。
+    // 内齿：小径（齿顶圆）直接复用主计算 dfCalc（变位口径，与 ⓪卡永远一致，避免旧齿坯口径分叉）；
     // 大径（齿根圆）= 插齿刀展成（2a0+da0），统一走 DfRoot（实测大径/全齿高）。
-    da = isDIN ? d - 2 * m * (ha - x) : d - 2 * m * ha;
+    da = dfCalc;
     df = DfRoot;
     daLabel = '小径（齿顶圆）';
     dfLabel = '大径（齿根圆）';
@@ -5688,10 +5694,16 @@ function _doCalculate() {
     }
     if (selectedOpt) {
       const selIsCone = selectedOpt.type === 'cone';
-      h += `<div style="grid-column:1/-1;font-size:13px;font-weight:600;color:#374151;margin:4px 0 2px;padding-left:2px;border-left:3px solid #2563eb;">推荐选档（默认最优；可展开下方分组切换）</div>`;
-      h += renderCard(selectedOpt, {selected: true, selectable: false});
-      if (selIsCone) {
-        h += `<div style="grid-column:1/-1;font-size:12px;color:#6b7280;background:#f3f4f6;border-radius:8px;padding:8px 10px;">ℹ️ 该工件内孔/齿数较小，碗形刀受径向进给顶切限制不可用，推荐锥柄插齿刀（锥柄仅做最优推荐，不提供切换）。</div>`;
+      if (allFeasibleEmpty) {
+        // 无任何可行档（含定制刀）：兜底档仅作“最接近参考”，不称推荐、不推荐锥柄，先给强警告
+        h += `<div style="grid-column:1/-1;font-size:13px;font-weight:700;color:#991b1b;margin:4px 0 2px;padding:8px 10px;background:#fef2f2;border:1px solid #fca5a5;border-radius:10px;">${warningMsg || '⚠️ 标准规格无可用插齿刀，需非标定制或调整设计。'}</div>`;
+        h += renderCard(selectedOpt, {selected: false, selectable: false});
+      } else {
+        h += `<div style="grid-column:1/-1;font-size:13px;font-weight:600;color:#374151;margin:4px 0 2px;padding-left:2px;border-left:3px solid #2563eb;">推荐选档（默认最优；可展开下方分组切换）</div>`;
+        h += renderCard(selectedOpt, {selected: true, selectable: false});
+        if (selIsCone) {
+          h += `<div style="grid-column:1/-1;font-size:12px;color:#6b7280;background:#f3f4f6;border-radius:8px;padding:8px 10px;">ℹ️ 该工件内孔/齿数较小，碗形刀受径向进给顶切限制不可用，推荐锥柄插齿刀（锥柄仅做最优推荐，不提供切换）。</div>`;
+        }
       }
     }
     const cupOthers = selectableList.filter(o => o.type === 'cup' && !(selectedOpt && optKey(o) === optKey(selectedOpt)));
