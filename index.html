@@ -2647,17 +2647,22 @@ function inv(alphaDeg) {
 }
 
 // 反渐开线函数：已知inv值求角度（二分法）
-function invToAlpha(invVal, low = 5, high = 45) {
+// v1.2.4 健壮性修复：旧版固定 [5°,45°] 二分，invVal 超出区间或为负时静默返回边界角度，
+// 导致量棒距/中心距在极端量棒或大变位下算错且无提示。现：
+//   · 入参非有限值或 ≤0（渐开线函数在 α>0 时恒为正）→ 返回 null；
+//   · 默认搜索区间放宽到 [0.01°,88°]，覆盖所有物理可实现的齿轮压力角（与 Polder 内部反解同口径）；
+//   · invVal 超出可解上限 → 返回 null，由调用方按"几何无解"处理，不再静默钳制。
+function invToAlpha(invVal, low = 0.01, high = 88) {
+  if (invVal === null || invVal === undefined || !isFinite(invVal) || invVal <= 0) return null;
+  if (invVal > inv(high)) return null;
+  if (invVal < inv(low)) return low;
+  let lo = low, hi = high;
   for (let i = 0; i < 100; i++) {
-    const mid = (low + high) / 2;
-    if (inv(mid) < invVal) {
-      low = mid;
-    } else {
-      high = mid;
-    }
-    if (Math.abs(high - low) < 0.0001) break;
+    const mid = (lo + hi) / 2;
+    if (inv(mid) < invVal) lo = mid; else hi = mid;
+    if (Math.abs(hi - lo) < 0.0001) break;
   }
-  return (low + high) / 2;
+  return (lo + hi) / 2;
 }
 
 // 由齿厚反推有效变位系数
@@ -2744,6 +2749,7 @@ function ballMeasurementExternal(m, z, alphaDeg, x, Dp) {
   if (invAM <= 0) return null;
   
   const alphaM = invToAlpha(invAM);
+  if (alphaM === null) return null;
   const dm = db / Math.cos(alphaM * Math.PI / 180);
   
   // 偶数齿：M = dm + Dp
@@ -2771,6 +2777,7 @@ function ballMeasurementInternal(m, z, alphaDeg, x, Dp) {
   if (invAM <= 0) return null;
   
   const alphaM = invToAlpha(invAM);
+  if (alphaM === null) return null;
   const dm = db / Math.cos(alphaM * Math.PI / 180);
   
   // 偶数齿：M = dm - Dp
@@ -3023,62 +3030,6 @@ function renderMToleranceResult(opts) {
   }
 }
 
-// 迭代求解插齿刀变位系数x₀
-// 方法A：已知工件大径（齿根圆）→ 反推中心距→反推啮合角→反推x₀（精确）
-// 方法B：已知工件齿厚 → 反推有效变位→显示参考值
-function solveShaperX0(m, z1, z0, alphaDeg, x1Nominal, toothThickness, da2Measured, da0, isInternal) {
-  const tanA = Math.tan(alphaDeg * Math.PI / 180);
-  const cosA = Math.cos(alphaDeg * Math.PI / 180);
-  
-  // 从齿厚反推有效变位
-  let x1Eff;
-  if (isInternal) {
-    // 内齿轮：s = m(π/2 − 2x·tanα)（正变位齿厚减薄）→ x = (π/2 − s/m)/(2tanα)
-    // v0.29C 用例5修正：旧式符号与 designShaperInternal 相反，会把齿厚13.818误算成 −0.2596
-    x1Eff = (Math.PI/2 - toothThickness/m) / (2 * tanA);
-  } else {
-    // 外齿轮：s = m(π/2 + 2x·tanα)
-    x1Eff = (toothThickness/m - Math.PI/2) / (2 * tanA);
-  }
-  
-  let x0, alphaPrime, a0, method;
-  
-  if (da2Measured && da0) {
-    // 方法A：已知大径，精确反推
-    // 内齿：da2 = 2*a0 + da0 → a0 = (da2 - da0)/2
-    // 外齿：df2 = 2*a0 - da0 → a0 = (df2 + da0)/2
-    if (isInternal) {
-      a0 = (da2Measured - da0) / 2;
-    } else {
-      a0 = (da2Measured + da0) / 2;
-    }
-    
-    // 从中心距反推啮合角
-    // a0 = m*(z1±z0)/2 * cosα/cosα'
-    const sign = isInternal ? -1 : 1;
-    const cosAp = m * (z1 + sign * z0) / 2 * cosA / a0;
-    alphaPrime = Math.acos(cosAp) * 180 / Math.PI;
-    
-    // 从啮合角反推x₀
-    // inv(α') = 2*(x1 - x0)*tanα/(z1±z0) + invα
-    const invAp = inv(alphaPrime);
-    const invA = inv(alphaDeg);
-    const denom = 2 * tanA / (z1 + sign * z0);
-    x0 = x1Nominal - (invAp - invA) / denom;
-    
-    method = '精确反推（已知大径）';
-  } else {
-    // 方法B：未知大径，显示参考值（假设x₀=0）
-    x0 = 0;
-    const invAp = 2 * (x1Nominal - x0) * tanA / (z1 - z0) + inv(alphaDeg);
-    alphaPrime = invToAlpha(invAp);
-    a0 = centerDistance(m, z1, z0, alphaDeg, alphaPrime, isInternal);
-    method = '参考值（假设x₀=0，实际需调整）';
-  }
-  
-  return { x0, x1Eff, alphaPrime, a0, method };
-}
-
 // 内齿插齿刀包络设计（定制/改制刀，权威方法：《改制非标准插齿刀的计算》工业案例库）
 // 输入：工件齿根圆（大径）DfRoot、工件齿厚 sWork、刀具齿数 z0、刀具前端面变位 x0
 // 输出：工件实际变位 x1、啮合角 ap、中心距 a、刀坯 da、原始齿顶高系数 ha0、齿顶厚 sa
@@ -3091,6 +3042,7 @@ function designShaperInternal(m, z1, alphaDeg, sWork, DfRoot, z0, x0) {
   // 无侧隙啮合角
   const invAp = 2 * (x1 - x0) * tanA / (z1 - z0) + inv(alphaDeg);
   const ap = invToAlpha(invAp);
+  if (ap === null) return null;
   // 中心距
   const a = m * (z1 - z0) / 2 * cosA / Math.cos(ap * Math.PI / 180);
   // 刀坯（包络）
@@ -3115,6 +3067,7 @@ function designShaperExternal(m, z1, alphaDeg, sWork, DfRoot, z0, x0) {
   // 无侧隙啮合角（外啮合，变位相加）
   const invAp = 2 * (x1 + x0) * tanA / (z1 + z0) + inv(alphaDeg);
   const ap = invToAlpha(invAp);
+  if (ap === null) return null;
   // 中心距
   const a = m * (z1 + z0) / 2 * cosA / Math.cos(ap * Math.PI / 180);
   // 刀坯（包络）：刀齿顶到工件中心 = a−ra0 = 工件齿根圆半径
@@ -3140,6 +3093,7 @@ function shaperX0Range(m, z1, alphaDeg, sWork, DfRoot, z0, ra2) {
   function geom(x0) {
     const invAp = 2 * (x1 - x0) * tanA / (z1 - z0) + inv(alphaDeg);
     const ap = invToAlpha(invAp);
+    if (ap === null) return { da: NaN, a: NaN, ap: null };
     const a = m * (z1 - z0) / 2 * cosA / Math.cos(ap * Math.PI / 180);
     return { da: DfRoot - 2 * a, a, ap };
   }
@@ -3227,6 +3181,7 @@ function shaperX0RangeExternal(m, z1, alphaDeg, sWork, DfRoot, z0) {
   function geom(x0) {
     const invAp = 2 * (x1 + x0) * tanA / (z1 + z0) + inv(alphaDeg);
     const ap = invToAlpha(invAp);
+    if (ap === null) return { da: NaN, a: NaN, ap: null };
     const a = m * (z1 + z0) / 2 * cosA / Math.cos(ap * Math.PI / 180);
     const da = 2 * (a - DfRoot / 2);
     return { da, a, ap };
@@ -3337,12 +3292,17 @@ function invFn(alphaDeg) {
   const r = alphaDeg * Math.PI / 180;
   return Math.tan(r) - r;
 }
-function invToAlphaFn(invVal, lo = 5, hi = 50) {
+function invToAlphaFn(invVal, lo = 0.01, hi = 88) {
+  // v1.2.4 同 invToAlpha：非法/负值/超出可解上限返回 null，不再静默钳制
+  if (invVal === null || invVal === undefined || !isFinite(invVal) || invVal <= 0) return null;
+  if (invVal > invFn(hi)) return null;
+  if (invVal < invFn(lo)) return lo;
+  let l = lo, h = hi;
   for (let i = 0; i < 200; i++) {
-    const mid = (lo + hi) / 2;
-    if (invFn(mid) < invVal) lo = mid; else hi = mid;
+    const mid = (l + h) / 2;
+    if (invFn(mid) < invVal) l = mid; else h = mid;
   }
-  return (lo + hi) / 2;
+  return (l + h) / 2;
 }
 // 返回30°花键插齿刀加工内花键的最小齿数（表A.7或KHK公式推算）
 function spline30MinTeeth(nominal, stdM, z0, da0, db0, ha0) {
@@ -3356,6 +3316,7 @@ function spline30MinTeeth(nominal, stdM, z0, da0, db0, ha0) {
     // 啮合角
     const invW = invFn(ALPHA) + 2 * (0 - x0) * Math.tan(ALPHA * Math.PI / 180) / (z2 - z0);
     const alphaW = invToAlphaFn(invW);
+    if (alphaW === null) continue;   // 啮合角无解（几何不成立），跳过该齿数
     // 插齿刀齿顶压力角
     const cosA1 = db0 / da0;
     if (Math.abs(cosA1) > 1) return { min: z2, source: 'KHK公式' };
